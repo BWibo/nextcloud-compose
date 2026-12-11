@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 
-# Crontab entry ---------------------------------------------------------------
-# Note: Make sure restic in on cron's PATH!
-# 0 4 * * * $HOME/myzsh/tools/nextcloud/nextcloud-backup.sh >/dev/null 2>&1
-
 # config ----------------------------------------------------------------------
 # General settings
 LOGFILE="${NEXTCLOUD_BACKUP_LOGFILE:-/home/me/nextcloud-backup-restic.log}"
@@ -19,6 +15,14 @@ export AZURE_ACCOUNT_NAME="${NEXTCLOUD_AZURE_ACCOUNT_NAME:-accountname}"
 export AZURE_ACCOUNT_KEY="${NEXTCLOUD_AZURE_ACCOUNT_KEY:-changeMe}"
 
 # script ----------------------------------------------------------------------
+# Mirror all output to the systemd journal (the tag feeds the backup_alerts Loki
+# rules in the home-monitoring-stack repo) while keeping the local logfile. Lives
+# in the script, not the crontab, so manual runs are collected too. LOGFILE must
+# be a real file: with /dev/stdout tee writes into the logger pipe and the
+# logfile stays empty.
+exec > >(tee -a "${LOGFILE}" | logger -t nextcloud-prune) 2>&1
+LOGFILE=/dev/stdout
+
 ERR=0
 printf "\n\n" >> ${LOGFILE}
 echo "-- Nextcloud restic prune" `date --utc +%FT%TZ` "-----------------------------" \

@@ -5,6 +5,10 @@
 # 0 4 * * * $HOME/myzsh/tools/nextcloud/nextcloud-backup.sh >/dev/null 2>&1
 
 # config ----------------------------------------------------------------------
+# Settings and secrets file (see README "Env")
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+. "${SCRIPT_DIR}/nextcloud_backup_load_env.sh" || exit 1
+
 # General settings
 LOGFILE="${NEXTCLOUD_BACKUP_LOGFILE:-/home/me/nextcloud-backup-restic.log}"
 BACKUPDIR_DB_TEMP="${NEXTCLOUD_BACKUPDIR_TEMP:-/tmp/nextcloud/backup}"
@@ -20,9 +24,17 @@ RESTIC_REPOSITORY_LOCAL="${NEXTCLOUD_RESTIC_REPO_LOCAL:-/media/myhdd/restic/next
 RESTIC_REPOSITORY_AZURE="${NEXTCLOUD_RESTIC_REPO_AZURE:-azure:restic:/nextcloud}"
 RESTIC_ARGS="${NEXTCLOUD_RESTIC_ARGS:-}"
 
-# Azure Storage Account name and key
+# Azure Storage Account and the service principal restic authenticates as.
+# The service principal can add data but delete nothing except restic's lock
+# files, so this host cannot destroy the Azure repository (see README
+# "Ransomware-resistant Azure setup"). forget/prune for Azure therefore run
+# from a trusted workstation: nextcloud_backup_restic_admin_azure.sh
 export AZURE_ACCOUNT_NAME="${NEXTCLOUD_AZURE_ACCOUNT_NAME:-accountname}"
-export AZURE_ACCOUNT_KEY="${NEXTCLOUD_AZURE_ACCOUNT_KEY:-changeMe}"
+export AZURE_TENANT_ID="${NEXTCLOUD_AZURE_TENANT_ID:-}"
+export AZURE_CLIENT_ID="${NEXTCLOUD_AZURE_CLIENT_ID:-}"
+export AZURE_CLIENT_SECRET="${NEXTCLOUD_AZURE_CLIENT_SECRET:-}"
+# restic prefers an account key or SAS token over Entra ID if one is set
+unset AZURE_ACCOUNT_KEY AZURE_ACCOUNT_SAS
 
 # Nextcloud database
 DB_HOST="${NEXTCLOUD_DB_HOST:-db}"
@@ -118,7 +130,7 @@ echo "cleanup backup dir" $errtmp >> ${LOGFILE}
 printf "\nCleanup temp dir...done!\n" >> ${LOGFILE}
 
 # Cleanup restic repos
-# local
+# local only: this host has no delete permission on the Azure repository
 printf "\nForget no longer needed Restic snapshots - local...\n" >> ${LOGFILE}
 export RESTIC_REPOSITORY="${RESTIC_REPOSITORY_LOCAL}"
 echo "$FORGET_POLICY" "$RESTIC_ARGS"  | xargs \
@@ -128,17 +140,6 @@ errtmp=$?
 ERR=$(($ERR + $errtmp))
 echo "cleanup restic snapshots - local" $errtmp >> ${LOGFILE}
 printf "\nForget no longer needed Restic snapshots - local...done!\n" >> ${LOGFILE}
-
-# Azure
-printf "\nForget no longer needed Restic snapshots - Azure...\n" >> ${LOGFILE}
-export RESTIC_REPOSITORY="${RESTIC_REPOSITORY_AZURE}"
-echo "$FORGET_POLICY" "$RESTIC_ARGS"  | xargs \
-restic forget >> ${LOGFILE} 2>&1
-
-errtmp=$?
-ERR=$(($ERR + $errtmp))
-echo "cleanup restic snapshots - Azure" $errtmp >> ${LOGFILE}
-printf "\nForget no longer needed Restic snapshots - Azure...done!\n" >> ${LOGFILE}
 
 printf "\n\n" >> ${LOGFILE}
 echo "Total ERR" $ERR >> ${LOGFILE}

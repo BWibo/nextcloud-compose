@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
 
+# Prunes and checks the LOCAL restic repository.
+#
+# The Azure repository is pruned from a trusted workstation with
+# nextcloud_backup_restic_admin_azure.sh: this host has no delete permission
+# there (see README "Ransomware-resistant Azure setup").
+
 # Crontab entry ---------------------------------------------------------------
 # Note: Make sure restic in on cron's PATH!
-# 0 4 * * * $HOME/myzsh/tools/nextcloud/nextcloud-backup.sh >/dev/null 2>&1
+# 0 3 1 * * /path/to/backup/nextcloud_backup_restic_prune.sh >/dev/null 2>&1
 
 # config ----------------------------------------------------------------------
+# Settings and secrets file (see README "Env")
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+. "${SCRIPT_DIR}/nextcloud_backup_load_env.sh" || exit 1
+
 # General settings
 LOGFILE="${NEXTCLOUD_BACKUP_LOGFILE:-/home/me/nextcloud-backup-restic.log}"
 
 # Restic setings
 export RESTIC_PASSWORD="${NEXTCLOUD_RESTIC_PASSWORD:-changeMe}"
 RESTIC_REPOSITORY_LOCAL="${NEXTCLOUD_RESTIC_REPO_LOCAL:-/media/myhdd/restic/nextcloud}"
-RESTIC_REPOSITORY_AZURE="${NEXTCLOUD_RESTIC_REPO_AZURE:-azure:restic:/nextcloud}"
 RESTIC_PRUNE_ARGS="${NEXTCLOUD_RESTIC_PRUNE_ARGS:-}"
-
-# Azure Storage Account name and key
-export AZURE_ACCOUNT_NAME="${NEXTCLOUD_AZURE_ACCOUNT_NAME:-accountname}"
-export AZURE_ACCOUNT_KEY="${NEXTCLOUD_AZURE_ACCOUNT_KEY:-changeMe}"
 
 # script ----------------------------------------------------------------------
 ERR=0
@@ -25,10 +30,8 @@ echo "-- Nextcloud restic prune" `date --utc +%FT%TZ` "-------------------------
   >> ${LOGFILE}
 printf "\n\n" >> ${LOGFILE}
 
-# Cleanup restic repos
-# local
 printf "\nPruning repo - local...\n" >> ${LOGFILE}
-export RESTIC_REPOSITORY="${NEXTCLOUD_RESTIC_REPO_LOCAL}"
+export RESTIC_REPOSITORY="${RESTIC_REPOSITORY_LOCAL}"
 echo "$RESTIC_PRUNE_ARGS" | xargs \
 restic prune >> ${LOGFILE} 2>&1
 
@@ -44,25 +47,6 @@ errtmp=$?
 ERR=$(($ERR + $errtmp))
 echo "check restic repo - local" $errtmp >> ${LOGFILE}
 printf "\nChecking repo - local...done!\n" >> ${LOGFILE}
-
-# Azure
-printf "\nPruning repo - Azure...\n" >> ${LOGFILE}
-export RESTIC_REPOSITORY="${NEXTCLOUD_RESTIC_REPO_AZURE}"
-echo "$RESTIC_PRUNE_ARGS" | xargs \
-restic prune >> ${LOGFILE} 2>&1
-
-errtmp=$?
-ERR=$(($ERR + $errtmp))
-echo "prune restic snapshots - Azure " $errtmp >> ${LOGFILE}
-printf "\nPruning repo - Azure...done!\n" >> ${LOGFILE}
-
-printf "\nChecking repo - Azure...\n" >> ${LOGFILE}
-restic check >> ${LOGFILE} 2>&1
-
-errtmp=$?
-ERR=$(($ERR + $errtmp))
-echo "check restic repo - Azure " $errtmp >> ${LOGFILE}
-printf "\nChecking repo - Azure...done!\n" >> ${LOGFILE}
 
 printf "\n\n" >> ${LOGFILE}
 echo "Total ERR" $ERR >> ${LOGFILE}

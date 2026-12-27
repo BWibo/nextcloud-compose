@@ -1,0 +1,19 @@
+{
+  "Name": "Restic Append-Only Writer",
+  "IsCustom": true,
+  "Description": "Read, list and write blobs for restic backups. No version delete, no permanent delete, no container operations. ALWAYS assign with the role assignment condition that limits blobs/delete to the restic lock files (see backup/README.md); without the condition this role can delete every blob.",
+  "Actions": [
+    "Microsoft.Storage/storageAccounts/blobServices/containers/read"
+  ],
+  "NotActions": [],
+  "DataActions": [
+    "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+    "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write",
+    "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action",
+    "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete"
+  ],
+  "NotDataActions": [],
+  "AssignableScopes": [
+    "/subscriptions/<subscription-id>/resourceGroups/<resource-group>"
+  ]
+}

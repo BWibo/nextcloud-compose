@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `backup/nextcloud_backup_restic_admin_azure.sh`: administrative run for the Azure repository from a trusted workstation (`az login`, no stored credential). Detects overwritten blobs, then runs check, forget, prune and purges old blob versions.
-- Backup scripts load their settings from `~/.config/restic-backup/nextcloud.env` (`NEXTCLOUD_BACKUP_ENV_FILE`) and refuse the file if group or others can read it. The process environment still works as a fallback.
+- Backup scripts load their settings from `~/.config/restic-backup/nextcloud.env` (`NEXTCLOUD_BACKUP_ENV_FILE`) and refuse the file if group or others can read it. Variables set in the process environment take precedence over the file.
 - `backup/volume_backup.sh`: cold backup of named Docker volumes to compressed tar archives, as a safety net for destructive maintenance such as Postgres major upgrades. Refuses to run while a container is using the volume.
 - README section "Database migration" documenting the dump → recreate volume → restore procedure (and rollback) for Postgres major-version upgrades.
 - Caddyfile: only Nextcloud's entry points (`index.php`, `remote.php`, `public.php`, `cron.php`, `status.php`, `ocs/v1|2.php`, `ocs-provider/`, `core/ajax/update.php`, `updater/`, Collabora proxy) are executed directly; every other `*.php` request is routed through the front controller, as in the upstream nginx config. Previously php-fpm executed any PHP file in the webroot (and leaked PHP fatal errors).

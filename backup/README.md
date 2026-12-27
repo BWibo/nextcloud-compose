@@ -79,6 +79,9 @@ path with `NEXTCLOUD_BACKUP_ENV_FILE`). The file holds secrets, so the scripts r
 unless only the owner can read it. Do not put these values into `/etc/environment`, which
 every user and process on the host can read.
 
+A variable that is already set in the process environment wins over the file. That is what
+lets the crontab lines above redirect the log with `NEXTCLOUD_BACKUP_LOGFILE=/dev/stdout`.
+
 ```bash
 mkdir -p ~/.config/restic-backup
 touch ~/.config/restic-backup/nextcloud.env

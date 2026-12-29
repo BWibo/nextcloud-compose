@@ -17,6 +17,8 @@
 #   NEXTCLOUD_AZURE_ACCOUNT_NAME     storage account
 #   NEXTCLOUD_RESTIC_REPO_AZURE      azure:<container>:/<path>
 #   NEXTCLOUD_RESTIC_FORGET_POLICY   e.g. "--keep-within-daily 56d ..."
+#   NEXTCLOUD_RESTIC_ARGS            optional extra args for forget, as on the
+#                                    backup host (e.g. "--group-by host")
 #   NEXTCLOUD_AZURE_ENDPOINT_SUFFIX  optional, default core.windows.net
 # The restic password is prompted for unless RESTIC_PASSWORD,
 # RESTIC_PASSWORD_FILE or RESTIC_PASSWORD_COMMAND is set.
@@ -27,6 +29,12 @@ set -euo pipefail
 readonly STORAGE_API_VERSION="2021-08-06"
 # Tolerated clock difference before a snapshot counts as "from the future"
 readonly FUTURE_TOLERANCE_SECONDS=300
+
+# jq: a listing entry is the live blob if Azure marks it as the current version,
+# or if it has no version id at all. The latter is a blob written before
+# versioning was enabled and untouched since: Azure lists it with versionId and
+# isCurrentVersion both null. Everything else is an old version.
+readonly JQ_LIVE='def live: .current == true or .versionId == null;'
 
 die() {
   echo "ERROR: $*" >&2
@@ -62,6 +70,9 @@ load_settings() {
   REPO_PREFIX="${repo_path:+${repo_path}/}"
   ENDPOINT_SUFFIX="${NEXTCLOUD_AZURE_ENDPOINT_SUFFIX:-core.windows.net}"
   read -r -a FORGET_POLICY <<< "$NEXTCLOUD_RESTIC_FORGET_POLICY"
+  # Same extra args as the backup host passes to forget, so that snapshots are
+  # grouped (--group-by) the same way here
+  read -r -a FORGET_ARGS <<< "${NEXTCLOUD_RESTIC_ARGS:-}"
 }
 
 setup_auth() {
@@ -100,7 +111,8 @@ list_versions() {
 
   # Without versioning nothing below would be able to detect an overwrite
   jq -e 'length == 0 or any(.[]; .versionId != null)' "$1" > /dev/null \
-    || die "no blob has a version id: is blob versioning enabled on the storage account?"
+    || echo "WARNING: no blob has a version id. Either nothing was changed since" \
+      "versioning was enabled, or blob versioning is off on the storage account." >&2
 }
 
 # Prints the versions of every blob that was overwritten with different
@@ -108,13 +120,13 @@ list_versions() {
 # damaged upload) until proven otherwise. Lock files are exempt, and so are
 # re-uploads of identical content (same size and MD5).
 overwritten_blobs() {
-  jq -r --arg locks "${REPO_PREFIX}locks/" '
+  jq -r --arg locks "${REPO_PREFIX}locks/" "$JQ_LIVE"'
     group_by(.name)
     | map(select(.[0].name | startswith($locks) | not))
-    | map(select(length > 1 and any(.[]; .current == true)))
+    | map(select(length > 1 and any(.[]; live)))
     | map(select(any(.[]; .md5 == null) or (map([.size, .md5]) | unique | length > 1)))
     | .[][]
-    | [.name, .versionId, (if .current == true then "current" else "previous" end), .size]
+    | [.name, (.versionId // "-"), (if live then "current" else "previous" end), .size]
     | @tsv
   ' "$1"
 }
@@ -145,8 +157,16 @@ assert_no_future_snapshots() {
   done < <(restic snapshots --json | jq -r '.[].time')
 }
 
+# Counts the old versions in listing $1
+count_old_versions() {
+  jq "$JQ_LIVE"'map(select(live | not)) | length' "$1"
+}
+
 delete_version() {
   local name="$1" version_id="$2"
+  # Without a version id the request would delete the live blob
+  [[ -n "$version_id" && "$version_id" != null ]] \
+    || die "refusing to delete $name without a version id"
   az rest --method delete --only-show-errors --output none \
     --resource "https://storage.azure.com/" \
     --headers "x-ms-version=${STORAGE_API_VERSION}" \
@@ -159,14 +179,14 @@ purge_old_versions() {
   local listing="$1" total count=0 name version_id
   assert_not_tampered "$listing"
 
-  total="$(jq 'map(select(.current != true)) | length' "$listing")"
+  total="$(count_old_versions "$listing")"
   if (( total == 0 )); then
     echo "No old blob versions to purge."
     return
   fi
 
   local size
-  size="$(jq 'map(select(.current != true) | .size) | add // 0' "$listing" | numfmt --to=iec)"
+  size="$(jq "$JQ_LIVE"'map(select(live | not) | .size) | add // 0' "$listing" | numfmt --to=iec)"
   confirm "Purge $total old blob versions ($size)? They stay recoverable for the soft delete period." \
     || { echo "Skipped."; return; }
 
@@ -176,7 +196,7 @@ purge_old_versions() {
     if (( count % 25 == 0 )); then
       echo "  $count / $total"
     fi
-  done < <(jq -r '.[] | select(.current != true) | [.name, .versionId] | @tsv' "$listing")
+  done < <(jq -r "$JQ_LIVE"'.[] | select(live | not) | [.name, .versionId] | @tsv' "$listing")
   echo "Purged $count blob versions."
 }
 
@@ -209,16 +229,16 @@ main() {
 
   if "$dry_run"; then
     info "restic forget (dry run, nothing is removed)"
-    restic forget "${FORGET_POLICY[@]}" --dry-run
+    restic forget "${FORGET_POLICY[@]}" ${FORGET_ARGS[@]+"${FORGET_ARGS[@]}"} --dry-run
     echo "Dry run: skipped prune and the purge of" \
-      "$(jq 'map(select(.current != true)) | length' "$listing") old blob versions."
+      "$(count_old_versions "$listing") old blob versions."
     return
   fi
 
   confirm "Snapshots look right: run forget + prune?" || die "aborted, nothing was changed"
 
   info "restic forget + prune"
-  restic forget "${FORGET_POLICY[@]}" --prune
+  restic forget "${FORGET_POLICY[@]}" ${FORGET_ARGS[@]+"${FORGET_ARGS[@]}"} --prune
 
   info "restic check"
   restic check

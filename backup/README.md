@@ -130,8 +130,11 @@ repositories: count-based policies (`--keep-last`, `--keep-daily`) can be tricke
 dropping the real snapshots by an attacker who adds fake ones.
 
 The workstation that does the admin run needs the same file with only
-`NEXTCLOUD_AZURE_ACCOUNT_NAME`, `NEXTCLOUD_RESTIC_REPO_AZURE` and
-`NEXTCLOUD_RESTIC_FORGET_POLICY`. No secret belongs there.
+`NEXTCLOUD_AZURE_ACCOUNT_NAME`, `NEXTCLOUD_RESTIC_REPO_AZURE`,
+`NEXTCLOUD_RESTIC_FORGET_POLICY` and, if the backup host sets it,
+`NEXTCLOUD_RESTIC_ARGS`. No secret belongs there. The admin run passes
+`NEXTCLOUD_RESTIC_ARGS` to `forget` as the backup host does, so an option such as
+`--group-by host` (one retention series across path changes) must be the same on both.
 
 ## Ransomware-resistant Azure setup
 
@@ -258,7 +261,9 @@ password. It then
    in the future and runs `restic check`;
 3. runs `restic forget <policy> --prune` and `restic check`, after you confirmed;
 4. purges the old blob versions (files removed by `prune`, old lock files), after you
-   confirmed. They stay recoverable for the soft delete period.
+   confirmed. They stay recoverable for the soft delete period. Blobs written before
+   versioning was enabled have no version id in Azure's listing; they are live files and
+   are never touched.
 
 Skipping a month is safe: the repository only grows until the next run.
 

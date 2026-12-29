@@ -6,10 +6,6 @@
 # nextcloud_backup_restic_admin_azure.sh: this host has no delete permission
 # there (see README "Ransomware-resistant Azure setup").
 
-# Crontab entry ---------------------------------------------------------------
-# Note: Make sure restic in on cron's PATH!
-# 0 3 1 * * /path/to/backup/nextcloud_backup_restic_prune.sh >/dev/null 2>&1
-
 # config ----------------------------------------------------------------------
 # Settings and secrets file (see README "Env")
 SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -24,6 +20,14 @@ RESTIC_REPOSITORY_LOCAL="${NEXTCLOUD_RESTIC_REPO_LOCAL:-/media/myhdd/restic/next
 RESTIC_PRUNE_ARGS="${NEXTCLOUD_RESTIC_PRUNE_ARGS:-}"
 
 # script ----------------------------------------------------------------------
+# Mirror all output to the systemd journal (the tag feeds the backup_alerts Loki
+# rules in the home-monitoring-stack repo) while keeping the local logfile. Lives
+# in the script, not the crontab, so manual runs are collected too. LOGFILE must
+# be a real file: with /dev/stdout tee writes into the logger pipe and the
+# logfile stays empty.
+exec > >(tee -a "${LOGFILE}" | logger -t nextcloud-prune) 2>&1
+LOGFILE=/dev/stdout
+
 ERR=0
 printf "\n\n" >> ${LOGFILE}
 echo "-- Nextcloud restic prune" `date --utc +%FT%TZ` "-----------------------------" \

@@ -9,7 +9,7 @@
 # The file holds secrets, so it is refused if group or others can read it.
 # Without a file the scripts fall back to the process environment. Variables
 # that are already set in the process environment win over the file, so that
-# `VAR=value script` (the crontab's ...LOGFILE=/dev/stdout) keeps working.
+# `VAR=value script` overrides a setting for one run.
 
 _backup_env_file="${NEXTCLOUD_BACKUP_ENV_FILE:-$HOME/.config/restic-backup/nextcloud.env}"
 

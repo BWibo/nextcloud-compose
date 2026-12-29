@@ -55,15 +55,20 @@ docker run --rm -v <volume>:/target -v /media/myhdd/volume-backups:/backup \
 
 ## Backup every night at 05:00
 
-Add this to `crontab -e` of a user that may use Docker. The job logs to the systemd journal
-via `logger` (collected by the observability stack, which alerts on failed/missing runs) and
-keeps the local log file via `tee`; `LOGFILE=/dev/stdout` redirects the script's internal `>>`
-appends into the pipe:
+Add this to `crontab -e` of a user that may use Docker. Make sure `restic` is on cron's
+`PATH`:
 
 ```text
-0 5 * * * NEXTCLOUD_BACKUP_LOGFILE=/dev/stdout /home/<user>/nextcloud/backup/nextcloud_backup_restic.sh 2>&1 | tee -a /home/<user>/nextcloud-backup-restic.log | logger -t nextcloud-backup
-0 3 1 * * NEXTCLOUD_BACKUP_LOGFILE=/dev/stdout /home/<user>/nextcloud/backup/nextcloud_backup_restic_prune.sh 2>&1 | tee -a /home/<user>/nextcloud-backup-restic.log | logger -t nextcloud-prune
+0 5 * * * /home/<user>/nextcloud/backup/nextcloud_backup_restic.sh
+0 3 1 * * /home/<user>/nextcloud/backup/nextcloud_backup_restic_prune.sh
 ```
+
+The scripts handle logging themselves, for cron and manual runs alike: all output is
+appended to `NEXTCLOUD_BACKUP_LOGFILE` and sent to the systemd journal via `logger`
+(collected by the observability stack, which alerts on failed/missing runs). Don't
+pipe the scripts through `tee`/`logger` in the crontab and don't set
+`NEXTCLOUD_BACKUP_LOGFILE=/dev/stdout`: the log file then stays empty and every
+journal line appears twice.
 
 The `logger -t` tags (`nextcloud-backup`, `nextcloud-prune`) are matched by the
 `backup_alerts` Loki rules in the home-monitoring-stack repo — keep them in sync.
@@ -79,8 +84,9 @@ path with `NEXTCLOUD_BACKUP_ENV_FILE`). The file holds secrets, so the scripts r
 unless only the owner can read it. Do not put these values into `/etc/environment`, which
 every user and process on the host can read.
 
-A variable that is already set in the process environment wins over the file. That is what
-lets the crontab lines above redirect the log with `NEXTCLOUD_BACKUP_LOGFILE=/dev/stdout`.
+A variable that is already set in the process environment wins over the file, so
+`NEXTCLOUD_RESTIC_ARGS="-vv --dry-run" ./nextcloud_backup_restic.sh` overrides a setting for
+one run.
 
 ```bash
 mkdir -p ~/.config/restic-backup

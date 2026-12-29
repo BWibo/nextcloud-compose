@@ -256,7 +256,11 @@ password. It then
 
 1. checks for **overwritten blobs**: a blob with a current version and a previous version of
    different content. restic never overwrites a file, so this is tampering. The script lists
-   the blobs and stops without changing anything;
+   the blobs and stops without changing anything. Versions are compared by size and MD5.
+   Where Azure has no MD5 for a blob, the script downloads the current version and compares
+   its SHA-256 with the file name, which restic derives from the content (`config`, the
+   one file without such a name, is compared with its oldest version). That is the case
+   after blobs were restored from old versions;
 2. shows the snapshots (look for unexpected hosts, paths and times), refuses snapshots dated
    in the future and runs `restic check`;
 3. runs `restic forget <policy> --prune` and `restic check`, after you confirmed;

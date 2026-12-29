@@ -11,7 +11,7 @@
 #
 # Usage: nextcloud_backup_restic_admin_azure.sh [--dry-run]
 #
-# Requires: restic, az (logged in), jq.
+# Requires: restic, az (logged in), jq, sha256sum.
 #
 # Settings (process environment or the settings file, see README "Env"):
 #   NEXTCLOUD_AZURE_ACCOUNT_NAME     storage account
@@ -35,6 +35,9 @@ readonly FUTURE_TOLERANCE_SECONDS=300
 # versioning was enabled and untouched since: Azure lists it with versionId and
 # isCurrentVersion both null. Everything else is an old version.
 readonly JQ_LIVE='def live: .current == true or .versionId == null;'
+
+# Blobs whose content was already verified in this run, keyed by name and version
+declare -A VERIFIED=()
 
 die() {
   echo "ERROR: $*" >&2
@@ -77,7 +80,7 @@ load_settings() {
 
 setup_auth() {
   local tool
-  for tool in restic az jq; do
+  for tool in restic az jq sha256sum; do
     command -v "$tool" > /dev/null || die "$tool is not installed"
   done
   az account show --output none 2> /dev/null || die "not logged in to Azure, run: az login"
@@ -115,29 +118,114 @@ list_versions() {
       "versioning was enabled, or blob versioning is off on the storage account." >&2
 }
 
-# Prints the versions of every blob that was overwritten with different
-# content. restic never overwrites a file, so each hit is tampering (or a
-# damaged upload) until proven otherwise. Lock files are exempt, and so are
-# re-uploads of identical content (same size and MD5).
-overwritten_blobs() {
-  jq -r --arg locks "${REPO_PREFIX}locks/" "$JQ_LIVE"'
+# jq: the blobs that have a live version and at least one old version, lock
+# files left out. restic never overwrites a file, so each of them was either
+# overwritten or restored from an old version.
+readonly JQ_MULTI='
+  def multi($locks):
     group_by(.name)
     | map(select(.[0].name | startswith($locks) | not))
-    | map(select(length > 1 and any(.[]; live)))
-    | map(select(any(.[]; .md5 == null) or (map([.size, .md5]) | unique | length > 1)))
+    | map(select(length > 1 and any(.[]; live)));'
+
+# Prints the versions of every blob that the listing alone proves to be
+# overwritten with different content: the sizes differ, or two MD5s differ.
+overwritten_blobs() {
+  jq -r --arg locks "${REPO_PREFIX}locks/" "${JQ_LIVE}${JQ_MULTI}"'
+    multi($locks)
+    | map(select((map(.size) | unique | length > 1)
+        or (map(.md5 | values) | unique | length > 1)))
     | .[][]
-    | [.name, (.versionId // "-"), (if live then "current" else "previous" end), .size]
+    | [.name, (.versionId // "-"), (if live then "current" else "previous" end), "size \(.size)"]
     | @tsv
   ' "$1"
 }
 
-assert_not_tampered() {
-  local listing="$1" hits
-  list_versions "$listing"
-  hits="$(overwritten_blobs "$listing")"
+# Prints "name<TAB>live version<TAB>oldest version" for every blob whose
+# versions have the same size but cannot be compared by MD5, because at least
+# one of them has none (Azure only stores an MD5 if the client sent one).
+unverified_blobs() {
+  jq -r --arg locks "${REPO_PREFIX}locks/" "${JQ_LIVE}${JQ_MULTI}"'
+    multi($locks)
+    | map(select((map(.size) | unique | length == 1)
+        and (map(.md5 | values) | unique | length <= 1)
+        and any(.[]; .md5 == null)))
+    | .[]
+    | [.[0].name,
+       (map(select(live))[0].versionId // "-"),
+       (map(select(live | not)) | sort_by(.versionId)[0].versionId)]
+    | @tsv
+  ' "$1"
+}
 
-  if [[ -n "$hits" ]]; then
-    printf '%s\n' "name	version	state	size" "$hits" >&2
+# Prints the SHA-256 of blob $1: of its version $2, or of the live blob
+blob_sha256() {
+  local name="$1" version_id="${2:-}" file="${WORKDIR}/content"
+  local -a version=()
+  if [[ -n "$version_id" ]]; then
+    version=(--version-id "$version_id")
+  fi
+
+  az storage blob download \
+    --auth-mode login \
+    --account-name "$AZURE_ACCOUNT_NAME" \
+    --container-name "$CONTAINER" \
+    --name "$name" ${version[@]+"${version[@]}"} \
+    --file "$file" \
+    --no-progress --only-show-errors --output none
+  sha256sum "$file" | cut -d ' ' -f 1
+  rm -f "$file"
+}
+
+# Downloads the live version of every blob from "unverified_blobs" and prints
+# those with the wrong content. restic names packs, indexes, snapshots and keys
+# after the SHA-256 of their content, so the name tells what the content has to
+# be. Any other file (config) has to equal its oldest version, the one restic
+# wrote.
+changed_content_blobs() {
+  local listing="$1" todo="${WORKDIR}/unverified.tsv"
+  local name live_version old_version key expected actual total count=0
+  unverified_blobs "$listing" > "$todo"
+  total="$(wc -l < "$todo")"
+
+  while IFS=$'\t' read -r name live_version old_version; do
+    key="${name} ${live_version}"
+    [[ "$live_version" != "-" ]] || live_version=""
+    count=$((count + 1))
+    if [[ -n "${VERIFIED[$key]:-}" ]]; then
+      continue
+    fi
+    if (( count == 1 )); then
+      echo "Comparing the content of $total blobs that have no MD5 in Azure..." >&2
+    fi
+
+    if [[ "${name##*/}" =~ ^[0-9a-f]{64}$ ]]; then
+      expected="${name##*/}"
+    else
+      expected="$(blob_sha256 "$name" "$old_version")"
+    fi
+    actual="$(blob_sha256 "$name" "$live_version")"
+
+    if [[ "$actual" == "$expected" ]]; then
+      VERIFIED[$key]=1
+    else
+      printf '%s\t%s\tcurrent\tsha256 %s\n' "$name" "${live_version:--}" "$actual"
+    fi
+    if (( count % 25 == 0 )); then
+      echo "  $count / $total" >&2
+    fi
+  done < "$todo"
+}
+
+assert_not_tampered() {
+  local listing="$1" hits="${WORKDIR}/overwritten.tsv"
+  list_versions "$listing"
+  # Not in a command substitution: changed_content_blobs keeps its results
+  overwritten_blobs "$listing" > "$hits"
+  changed_content_blobs "$listing" >> "$hits"
+
+  if [[ -s "$hits" ]]; then
+    printf 'name\tversion\tstate\tdetail\n' >&2
+    cat "$hits" >&2
     die "the blobs above were OVERWRITTEN, which restic never does." \
       "Nothing was changed. See README \"Recovering from an attack\"."
   fi
